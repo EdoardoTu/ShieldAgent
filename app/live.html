@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>TwinShield live</title>
+<style>
+:root{color-scheme:light dark}body{font:14px system-ui;margin:20px}button,select{padding:7px 10px;margin:3px}
+svg{width:100%;max-width:1000px;border:1px solid #8886;border-radius:8px}svg text{fill:currentColor;text-anchor:middle;font-size:13px}
+rect{fill:#8881;stroke:#888;stroke-width:2}pre{border:1px solid #8886;border-radius:6px;padding:10px;height:300px;overflow:auto;white-space:pre-wrap}
+#charts img{width:48%;margin:4px;background:#fff}
+</style>
+<h2>TwinShield live lab</h2>
+<p><button onclick="send('start')">Start sensors</button><button onclick="send('stop')">Stop</button>
+| Sensor <select id="dev"><option>temp-01</option><option>temp-02</option><option>fan-01</option><option>power-01</option></select> attack: <span id="attacks"></span></p>
+<p>Operator note: <span id="notes"></span> <button onclick="send('clear')">Clear attacks and mitigations</button> <b id="status"></b></p>
+<svg id="net" viewBox="0 0 960 450"></svg>
+<pre id="log"></pre>
+<h3>Charts of the latest evaluation</h3><div id="charts">Run: python -m app.evaluate --runs 10</div>
+<script>
+const $=id=>document.getElementById(id), NS='http://www.w3.org/2000/svg';
+const POS={'temp-01':[80,40],'temp-02':[80,110],'fan-01':[80,180],'power-01':[80,250],controller:[80,320],
+  broker:[310,180],gateway:[530,180],monitoring:[850,110],cooling:[850,250],detector:[310,400],agent:[530,400],safety:[780,400]};
+const NAMES={'temp-01':'temp-01','temp-02':'temp-02','fan-01':'fan-01','power-01':'power-01',controller:'fan commands',broker:'MQTT broker',
+  gateway:'Gateway / Executor',monitoring:'Monitoring service',cooling:'Cooling controller',detector:'Rule detector',agent:'AI agent (Qwen)',safety:'Twin safety check'};
+function el(tag,attrs,parent=$('net')){const e=document.createElementNS(NS,tag);for(const k in attrs)e.setAttribute(k,attrs[k]);parent.append(e);return e}
+function line(d){el('path',{d,fill:'none',stroke:'#888','stroke-width':1.5,'marker-end':'url(#a)'})}
+const defs=el('defs',{}),m=el('marker',{id:'a',viewBox:'0 0 10 10',refX:9,refY:5,markerWidth:7,markerHeight:7,orient:'auto'},defs);el('path',{d:'M0 0L10 5L0 10z',fill:'#888'},m);
+for(const y of [40,110,180,250,320])line(`M155 ${y}L235 180`);
+line('M385 180L455 180');line('M605 180L775 115');line('M605 180L775 245');
+line('M500 210L340 370');line('M385 400L455 400');line('M605 400L705 400');line('M760 370L560 210');
+const box={},sub={};
+for(const k in POS){const [x,y]=POS[k];box[k]=el('rect',{x:x-75,y:y-30,width:150,height:60,rx:10});
+  el('text',{x,y:y-5}).textContent=NAMES[k];sub[k]=el('text',{x,y:y+16})}
+function paint(k,color,text){box[k].style.stroke=color||'#888';box[k].style.fill=color?color+'33':'#8881';sub[k].textContent=text||''}
+function packet(e){
+  const pts=[POS[e.device],POS.broker,POS.gateway];if(!e.blocked)pts.push(POS.monitoring);
+  const c=el('circle',{r:6,fill:e.blocked?'#d64545':e.topic==='sensors/temperature'?'#2a9d55':'#d99a1b'});
+  const a=c.animate(pts.map(p=>({transform:`translate(${p[0]}px,${p[1]+38}px)`})),{duration:900,fill:'forwards'});
+  a.onfinish=()=>c.remove();
+}
+const send=(cmd,value='')=>fetch(`/command?cmd=${cmd}&value=${value}&device=${$('dev').value}`,{method:'POST'});
+for(const [id,cmd,list] of [['attacks','attack',['flooding','slow_flooding','unauthorized_topic','extreme_value','drift','frozen','mitm','tamper']],['notes','note',['valid','expired','injection','none']]])
+  for(const v of list){const b=document.createElement('button');b.textContent=v;b.onclick=()=>send(cmd,v);$(id).append(b)}
+let since=0,shown='',logText='';const last={};
+async function refresh(){
+  const s=await (await fetch('/state?since='+since)).json();
+  for(const e of s.events){since=e.n;packet(e);last[e.device]=e.value}
+  for(const d of ['temp-01','temp-02','fan-01','power-01','controller']){const atk=s.attacks[d],act=s.actions[d];
+    paint(d,!s.running?'':act?'#d99a1b':atk?'#d64545':'#2a9d55',act?act.action:atk?'attack: '+atk:s.running?last[d]+(d.startsWith('temp')?' °C':d==='power-01'?' W':last[d]?' ON':' OFF'):'off')}
+  const down=Object.values(s.actions).flatMap(a=>a.services);
+  paint('broker',s.running?'#2a9d55':'',s.running?'Mosquitto':'idle');
+  paint('gateway',Object.keys(s.actions).length?'#d99a1b':'',Object.keys(s.actions).length?'mitigation active':'forwarding');
+  for(const [k,n] of [['monitoring','monitoring-service'],['cooling','cooling-controller']])
+    paint(k,down.includes(n)?'#d99a1b':'',down.includes(n)?'degraded':'healthy');
+  for(const k of ['detector','agent','twin'])paint(k==='twin'?'safety':k,s.stage===k?'#3b82f6':'',s.stage===k?'working...':'');
+  $('status').textContent=(s.running?'sensors running':'stopped')+' · active note: '+(s.note||'none');
+  const t=s.log.join('\n');if(t!==logText){logText=t;$('log').textContent=t;$('log').scrollTop=1e9}
+  if(s.charts.join()!==shown){shown=s.charts.join();$('charts').replaceChildren(...s.charts.map(p=>{const i=document.createElement('img');i.src='/'+p;return i}))}
+}
+async function loop(){try{await refresh()}catch(e){$('status').textContent='server not reachable'}setTimeout(loop,500)}
+loop();
+</script></html>
